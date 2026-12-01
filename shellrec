@@ -1,11 +1,12 @@
 #!/bin/bash
 # ShellRec - Arch Minimal Screen Recorder based on FFmpeg
-# Version 2.1 - Supports X11 and Wayland with auto-dependency setup
+# Version 2.2 - X11/Wayland, post-recording compression
 
 # Defaults
-VERSION="2.1"
+VERSION="2.2"
 DEFAULT_PRESET="web"
 DEFAULT_KEYS=false
+DEFAULT_COMPRESS="off"
 OUTPUT_DIR="${HOME}/Videos/shellrec"
 LOG_FILE="/tmp/shellrec.log"
 DATETIME=$(date +%Y%m%d_%H%M%S)
@@ -38,9 +39,8 @@ PRESETS[lossless]="libx264:aac:veryslow:0:mkv:-qp 0 -preset veryslow"
 # ====================
 
 check_critical_deps() {
-    # Check for critical dependencies that would prevent recording
     local missing_critical=0
-    
+
     if [ "$DISPLAY_SERVER" = "x11" ]; then
         if ! command -v ffmpeg &> /dev/null; then
             echo "ERROR: ffmpeg not installed!"
@@ -54,7 +54,7 @@ check_critical_deps() {
             missing_critical=1
         fi
     fi
-    
+
     if [ $missing_critical -eq 1 ]; then
         echo ""
         echo "Install missing dependencies with: shellrec -deps"
@@ -69,17 +69,16 @@ check_critical_deps() {
 }
 
 auto_install_deps() {
-    # Only run on first launch
     if [ -f "$FIRST_RUN_FILE" ]; then
         return 0
     fi
-    
+
     echo "First run detected. Checking dependencies..."
     echo ""
-    
+
     install_dependencies
     local result=$?
-    
+
     if [ $result -eq 0 ] || [ $result -eq 2 ]; then
         mkdir -p "$CONFIG_DIR"
         touch "$FIRST_RUN_FILE"
@@ -87,16 +86,16 @@ auto_install_deps() {
         echo "Setup complete. Ready to record!"
         echo ""
     fi
-    
+
     return $result
 }
 
 install_dependencies() {
     echo "Checking dependencies for ${DISPLAY_SERVER}..."
     echo ""
-    
+
     local to_install=()
-    
+
     if [ "$DISPLAY_SERVER" = "x11" ]; then
         deps=("${REQUIRED_DEPS_X11[@]}")
         rec_deps=("${RECOMMENDED_DEPS_X11[@]}")
@@ -104,8 +103,7 @@ install_dependencies() {
         deps=("${REQUIRED_DEPS_WAYLAND[@]}")
         rec_deps=("${RECOMMENDED_DEPS_WAYLAND[@]}")
     fi
-    
-    # Check required dependencies
+
     for dep in "${deps[@]}"; do
         if ! command -v "$dep" &> /dev/null; then
             echo "  ✗ $dep (required)"
@@ -114,8 +112,7 @@ install_dependencies() {
             echo "  ✓ $dep"
         fi
     done
-    
-    # Check recommended dependencies
+
     for dep in "${rec_deps[@]}"; do
         if ! command -v "$dep" &> /dev/null; then
             echo "  ~ $dep (recommended)"
@@ -124,24 +121,24 @@ install_dependencies() {
             echo "  ✓ $dep"
         fi
     done
-    
+
     if [ ${#to_install[@]} -gt 0 ]; then
         echo ""
         echo "Missing packages: ${to_install[*]}"
         echo ""
         read -p "Install missing dependencies now? [Y/n]: " -n 1 -r
         echo
-        
+
         if [[ $REPLY =~ ^[Yy]$ ]] || [ -z "$REPLY" ]; then
             if ! command -v pacman &> /dev/null; then
                 echo "Cannot install: pacman not found"
                 echo "Install manually: sudo pacman -S ${to_install[*]}"
                 return 1
             fi
-            
+
             echo "Installing: ${to_install[*]}"
             echo ""
-            
+
             if sudo pacman -S --needed --noconfirm "${to_install[@]}" 2>&1 | tee -a "$LOG_FILE"; then
                 echo ""
                 echo "✓ Dependencies installed successfully"
@@ -177,61 +174,66 @@ show_help() {
     echo "Usage: shellrec [options]"
     echo ""
     echo "Options:"
-    echo "  -set PRESET     Preset: web, compressed, nvidia, uni, lossless"
-    echo "                  Default: web"
-    echo "  -key            Show keystrokes (screenkey)"
-    echo "                  Default: off"
-    echo "  -out NAME       Output filename (without extension)"
-    echo "                  Default: YYYYMMDD_HHMMSS_recording"
-    echo "  -res WxH        Resolution (1920x1080, 1280x720)"
-    echo "  -fps N          Frames per second (default: 30)"
-    echo "  -area           Select area with mouse"
-    echo "  -window         Record active window (X11 only)"
-    echo "  -fullscreen     Record entire screen (default)"
-    echo "  -dir PATH       Output directory"
-    echo "  -deps           Check/install dependencies"
-    echo "  -h, --help      Show this help"
-    echo "  -v, --version   Show version"
+    echo "  -set PRESET         Preset: web, compressed, nvidia, uni, lossless"
+    echo "                      Default: web"
+    echo "  -key                Show keystrokes (screenkey)"
+    echo "                      Default: off"
+    echo "  -out NAME           Output filename (without extension)"
+    echo "                      Default: YYYYMMDD_HHMMSS_recording"
+    echo "  -res WxH            Resolution (1920x1080, 1280x720)"
+    echo "  -fps N              Frames per second (default: 30)"
+    echo "  -area               Select area with mouse"
+    echo "  -window             Record active window (X11 only)"
+    echo "  -fullscreen         Record entire screen (default)"
+    echo "  -dir PATH           Output directory"
+    echo "  -compress LEVEL     Compression after recording: off, light, medium, strong"
+    echo "                      Default: off (runs after Ctrl+C)"
+    echo "  -compressed-out NAME Custom name for compressed file (without extension)"
+    echo "                      Default: <original>_compressed"
+    echo "  -deps               Check/install dependencies"
+    echo "  -h, --help          Show this help"
+    echo "  -v, --version       Show version"
     echo ""
     echo "Examples:"
     echo "  shellrec -set nvidia -key"
     echo "  shellrec -set compressed -area -out bug_report"
     echo "  shellrec -fps 60 -dir ~/Desktop"
+    echo "  shellrec -compress medium -out demo -compressed-out demo_small"
     echo ""
     echo "Available presets:"
     echo "  web         - For web, YouTube (balanced)"
     echo "  compressed  - For low-end devices"
-    echo "  nvidia     - NVidia hardware encoding"
-    echo "  uni        - Universal (recommended)"
-    echo "  lossless   - Maximum quality, large files"
+    echo "  nvidia      - NVidia hardware encoding"
+    echo "  uni         - Universal (recommended)"
+    echo "  lossless    - Maximum quality, large files"
+    echo ""
+    echo "Compression runs automatically after you stop recording with Ctrl+C."
+    echo "The original file is always kept."
 }
 
 setup_recording() {
     echo "Setting up recording (${DISPLAY_SERVER})..."
-    
-    # Default filename
+
     if [ -z "$OUTPUT_NAME" ]; then
         OUTPUT_NAME="${DATETIME}_recording"
     fi
-    
-    # Full output path
+
     local format=$(echo ${PRESETS[$PRESET]} | cut -d: -f5)
     OUTPUT_FILE="$OUTPUT_DIR/${OUTPUT_NAME}.${format}"
-    
+
     mkdir -p "$OUTPUT_DIR"
     echo "Output: $OUTPUT_FILE"
-    
-    # X11 specific setup
+
     if [ "$DISPLAY_SERVER" = "x11" ]; then
         if [ -z "$RESOLUTION" ]; then
             RESOLUTION=$(xdpyinfo | grep dimensions | awk '{print $2}' 2>/dev/null || echo "1920x1080")
         fi
-        
+
         if [ "$RECORD_WINDOW" = true ]; then
             if command -v xdotool &> /dev/null; then
                 WINDOW_ID=$(xdotool getactivewindow)
                 GEOMETRY=$(xdotool getwindowgeometry $WINDOW_ID 2>/dev/null | grep Geometry | awk '{print $2}')
-                
+
                 if [ -n "$GEOMETRY" ]; then
                     POSITION=$(xdotool getwindowgeometry $WINDOW_ID 2>/dev/null | grep Position | awk '{print $2}' | tr ',' ' ')
                     WIDTH=$(echo $GEOMETRY | cut -d'x' -f1)
@@ -252,7 +254,7 @@ setup_recording() {
         elif [ "$RECORD_AREA" = true ]; then
             if command -v slop &> /dev/null; then
                 AREA=$(slop -f "%x %y %w %h" 2>/dev/null)
-                
+
                 if [ -n "$AREA" ]; then
                     OFFSET_X=$(echo $AREA | awk '{print $1}')
                     OFFSET_Y=$(echo $AREA | awk '{print $2}')
@@ -275,8 +277,7 @@ setup_recording() {
             OFFSET_Y=0
         fi
     fi
-    
-    # Wayland area selection
+
     if [ "$DISPLAY_SERVER" = "wayland" ] && [ "$RECORD_AREA" = true ]; then
         if command -v slurp &> /dev/null; then
             AREA=$(slurp 2>/dev/null)
@@ -285,9 +286,12 @@ setup_recording() {
             fi
         fi
     fi
-    
+
     FPS=${FPS:-30}
     echo "FPS: $FPS | Preset: $PRESET"
+    if [ "$COMPRESS_LEVEL" != "off" ]; then
+        echo "Compression: $COMPRESS_LEVEL (runs after Ctrl+C)"
+    fi
 }
 
 start_screenkey() {
@@ -295,7 +299,7 @@ start_screenkey() {
         if ! command -v screenkey &> /dev/null; then
             return
         fi
-        
+
         screenkey --font-size medium --opacity 0.7 2>/dev/null &
         SCREENKEY_PID=$!
         sleep 1
@@ -304,7 +308,7 @@ start_screenkey() {
 
 start_recording_x11() {
     IFS=':' read -r VIDEO_CODEC AUDIO_CODEC QUALITY CRF FORMAT EXTRA_FLAGS <<< "${PRESETS[$PRESET]}"
-    
+
     ffmpeg -y \
         -f x11grab \
         -video_size "$SCREEN_SIZE" \
@@ -318,35 +322,93 @@ start_recording_x11() {
         -c:a "$AUDIO_CODEC" \
         $EXTRA_FLAGS \
         "$OUTPUT_FILE" 2>&1 | tee -a "$LOG_FILE"
-    
+
     return ${PIPESTATUS[0]}
 }
 
 start_recording_wayland() {
     local wf_recorder_cmd="wf-recorder"
-    
+
     if [ "$RECORD_AREA" = true ] && [ -n "$SLURP_AREA" ]; then
         wf_recorder_cmd="$wf_recorder_cmd $SLURP_AREA"
     fi
-    
+
     if [ -n "$FPS" ]; then
         wf_recorder_cmd="$wf_recorder_cmd -f $FPS"
     fi
-    
+
     $wf_recorder_cmd -f "$OUTPUT_FILE" 2>&1 | tee -a "$LOG_FILE"
-    
+
     return ${PIPESTATUS[0]}
+}
+
+# v2.2: post-recording compression
+compress_video() {
+    local input="$1"
+    local level="$2"
+    local ext="${input##*.}"
+    local output
+
+    if [ -n "$COMPRESSED_OUTPUT_NAME" ]; then
+        output="$OUTPUT_DIR/${COMPRESSED_OUTPUT_NAME}.${ext}"
+    else
+        output="${input%.*}_compressed.${ext}"
+    fi
+
+    local crf audio_br scale_filter="" movflags=""
+
+    case "$level" in
+        light)  crf=20; audio_br="128k" ;;
+        medium) crf=23; audio_br="96k"  ;;
+        strong) crf=28; audio_br="64k"
+                local h=$(ffprobe -v error -select_streams v:0 \
+                    -show_entries stream=height -of csv=p=0 "$input" 2>/dev/null)
+                if [ -n "$h" ] && [ "$h" -gt 720 ]; then
+                    scale_filter="-vf scale=-2:720"
+                fi
+                ;;
+        *) return 0 ;;
+    esac
+
+    # faststart only for mp4/mov (not mkv)
+    case "$ext" in
+        mp4|mov) movflags="-movflags +faststart" ;;
+    esac
+
+    echo ""
+    echo "Compressing ($level): CRF $crf, audio $audio_br..."
+    ffmpeg -y -i "$input" \
+        -c:v libx264 -crf "$crf" -preset medium \
+        $scale_filter \
+        -c:a aac -b:a "$audio_br" \
+        $movflags \
+        "$output" 2>&1 | tee -a "$LOG_FILE"
+
+    if [ ${PIPESTATUS[0]} -eq 0 ] && [ -s "$output" ]; then
+        local orig_size=$(du -h "$input" | cut -f1)
+        local new_size=$(du -h "$output" | cut -f1)
+        echo "Compressed: $orig_size -> $new_size"
+        echo "Output: $output"
+        echo "(original kept: $input)"
+    else
+        echo "Compression failed, keeping original"
+        rm -f "$output"
+    fi
 }
 
 cleanup() {
     if [ -n "$SCREENKEY_PID" ] && kill -0 $SCREENKEY_PID 2>/dev/null; then
         kill $SCREENKEY_PID 2>/dev/null
     fi
-    
+
     if [ -f "$OUTPUT_FILE" ] && [ $(wc -c < "$OUTPUT_FILE" 2>/dev/null || echo 0) -gt 10240 ]; then
         echo "Recording saved: $OUTPUT_FILE"
         local file_size=$(du -h "$OUTPUT_FILE" 2>/dev/null | cut -f1)
         echo "Size: $file_size"
+        # v2.2: compress after successful save
+        if [ "$COMPRESS_LEVEL" != "off" ] && [ -n "$COMPRESS_LEVEL" ]; then
+            compress_video "$OUTPUT_FILE" "$COMPRESS_LEVEL"
+        fi
         return 0
     else
         echo "Recording failed"
@@ -359,9 +421,10 @@ cleanup() {
 # MAIN EXECUTION
 # ====================
 
-# Parse arguments
 PRESET="$DEFAULT_PRESET"
 SHOW_KEYS="$DEFAULT_KEYS"
+COMPRESS_LEVEL="$DEFAULT_COMPRESS"
+COMPRESSED_OUTPUT_NAME=""
 RECORD_WINDOW=false
 RECORD_AREA=false
 FPS=""
@@ -408,6 +471,14 @@ while [[ $# -gt 0 ]]; do
             OUTPUT_DIR="$2"
             shift 2
             ;;
+        -compress)
+            COMPRESS_LEVEL="$2"
+            shift 2
+            ;;
+        -compressed-out)
+            COMPRESSED_OUTPUT_NAME="$2"
+            shift 2
+            ;;
         -deps)
             install_dependencies
             exit $?
@@ -435,7 +506,23 @@ if [[ ! "${!PRESETS[@]}" =~ (^| )$PRESET($| ) ]]; then
     exit 1
 fi
 
-# Auto-install dependencies on first run (unless -deps or -help or -version)
+# v2.2: validate compression level
+case "$COMPRESS_LEVEL" in
+    off|light|medium|strong) ;;
+    *)
+        echo "Unknown compression level: $COMPRESS_LEVEL"
+        echo "Valid: off, light, medium, strong"
+        exit 1
+        ;;
+esac
+
+# v2.2: warn if -compressed-out without -compress
+if [ -n "$COMPRESSED_OUTPUT_NAME" ] && [ "$COMPRESS_LEVEL" = "off" ]; then
+    echo "Warning: -compressed-out ignored because -compress is off"
+    COMPRESSED_OUTPUT_NAME=""
+fi
+
+# Auto-install dependencies on first run
 if [ "$1" != "-deps" ] && [ "$1" != "-h" ] && [ "$1" != "--help" ] && [ "$1" != "-v" ] && [ "$1" != "--version" ]; then
     check_critical_deps
     auto_install_deps
