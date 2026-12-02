@@ -1,12 +1,13 @@
 #!/bin/bash
 # ShellRec - Arch Minimal Screen Recorder based on FFmpeg
-# Version 2.2 - X11/Wayland, post-recording compression
+# Version 2.3 - X11/Wayland, post-recording compression, system audio
 
 # Defaults
-VERSION="2.2"
+VERSION="2.3"
 DEFAULT_PRESET="web"
 DEFAULT_KEYS=false
 DEFAULT_COMPRESS="off"
+AUDIO_SOURCE="default"
 OUTPUT_DIR="${HOME}/Videos/shellrec"
 LOG_FILE="/tmp/shellrec.log"
 DATETIME=$(date +%Y%m%d_%H%M%S)
@@ -186,6 +187,8 @@ show_help() {
     echo "  -window             Record active window (X11 only)"
     echo "  -fullscreen         Record entire screen (default)"
     echo "  -dir PATH           Output directory"
+    echo "  -audio SRC          Audio source: mic (default), system, or device name"
+    echo "                      system = capture what the computer plays"
     echo "  -compress LEVEL     Compression after recording: off, light, medium, strong"
     echo "                      Default: off (runs after Ctrl+C)"
     echo "  -compressed-out NAME Custom name for compressed file (without extension)"
@@ -198,7 +201,7 @@ show_help() {
     echo "  shellrec -set nvidia -key"
     echo "  shellrec -set compressed -area -out bug_report"
     echo "  shellrec -fps 60 -dir ~/Desktop"
-    echo "  shellrec -compress medium -out demo -compressed-out demo_small"
+    echo "  shellrec -audio system -compress medium -out gameplay"
     echo ""
     echo "Available presets:"
     echo "  web         - For web, YouTube (balanced)"
@@ -209,6 +212,11 @@ show_help() {
     echo ""
     echo "Compression runs automatically after you stop recording with Ctrl+C."
     echo "The original file is always kept."
+}
+
+# v2.3: find system audio monitor source (PulseAudio/PipeWire)
+find_monitor_source() {
+    pactl list short sources 2>/dev/null | grep '\.monitor' | head -n1 | awk '{print $2}'
 }
 
 setup_recording() {
@@ -223,6 +231,21 @@ setup_recording() {
 
     mkdir -p "$OUTPUT_DIR"
     echo "Output: $OUTPUT_FILE"
+
+    # v2.3: resolve audio source
+    if [ "$AUDIO_SOURCE" = "system" ]; then
+        local mon=$(find_monitor_source)
+        if [ -n "$mon" ]; then
+            AUDIO_SOURCE="$mon"
+            echo "System audio: $AUDIO_SOURCE"
+        else
+            echo "Warning: no monitor source found, falling back to default"
+            AUDIO_SOURCE="default"
+        fi
+    elif [ "$AUDIO_SOURCE" = "mic" ]; then
+        AUDIO_SOURCE="default"
+    fi
+    echo "Audio source: $AUDIO_SOURCE"
 
     if [ "$DISPLAY_SERVER" = "x11" ]; then
         if [ -z "$RESOLUTION" ]; then
@@ -315,7 +338,7 @@ start_recording_x11() {
         -framerate "$FPS" \
         -i ":0.0+$OFFSET_X,$OFFSET_Y" \
         -f pulse \
-        -i default \
+        -i "$AUDIO_SOURCE" \
         -c:v "$VIDEO_CODEC" \
         -preset "$QUALITY" \
         -crf "$CRF" \
@@ -335,6 +358,13 @@ start_recording_wayland() {
 
     if [ -n "$FPS" ]; then
         wf_recorder_cmd="$wf_recorder_cmd -f $FPS"
+    fi
+
+    # v2.3: audio source
+    if [ "$AUDIO_SOURCE" != "default" ]; then
+        wf_recorder_cmd="$wf_recorder_cmd --audio=$AUDIO_SOURCE"
+    else
+        wf_recorder_cmd="$wf_recorder_cmd --audio"
     fi
 
     $wf_recorder_cmd -f "$OUTPUT_FILE" 2>&1 | tee -a "$LOG_FILE"
@@ -370,7 +400,6 @@ compress_video() {
         *) return 0 ;;
     esac
 
-    # faststart only for mp4/mov (not mkv)
     case "$ext" in
         mp4|mov) movflags="-movflags +faststart" ;;
     esac
@@ -405,7 +434,6 @@ cleanup() {
         echo "Recording saved: $OUTPUT_FILE"
         local file_size=$(du -h "$OUTPUT_FILE" 2>/dev/null | cut -f1)
         echo "Size: $file_size"
-        # v2.2: compress after successful save
         if [ "$COMPRESS_LEVEL" != "off" ] && [ -n "$COMPRESS_LEVEL" ]; then
             compress_video "$OUTPUT_FILE" "$COMPRESS_LEVEL"
         fi
@@ -471,6 +499,10 @@ while [[ $# -gt 0 ]]; do
             OUTPUT_DIR="$2"
             shift 2
             ;;
+        -audio)
+            AUDIO_SOURCE="$2"
+            shift 2
+            ;;
         -compress)
             COMPRESS_LEVEL="$2"
             shift 2
@@ -520,6 +552,16 @@ esac
 if [ -n "$COMPRESSED_OUTPUT_NAME" ] && [ "$COMPRESS_LEVEL" = "off" ]; then
     echo "Warning: -compressed-out ignored because -compress is off"
     COMPRESSED_OUTPUT_NAME=""
+fi
+
+# v2.3: validate audio source (system/mic/default are keywords)
+if [ "$AUDIO_SOURCE" != "system" ] && [ "$AUDIO_SOURCE" != "mic" ] && [ "$AUDIO_SOURCE" != "default" ]; then
+    if ! pactl list short sources 2>/dev/null | awk '{print $2}' | grep -qx "$AUDIO_SOURCE"; then
+        echo "Warning: audio source '$AUDIO_SOURCE' not found in PulseAudio"
+        echo "Available sources:"
+        pactl list short sources 2>/dev/null | awk '{print "  " $2}'
+        exit 1
+    fi
 fi
 
 # Auto-install dependencies on first run
